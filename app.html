@@ -1,0 +1,681 @@
+<script>
+const $ = (id) => document.getElementById(id);
+const { service: url, room } = document.body.dataset;
+const demo = url === undefined;
+const storage = 'epis404' + url;
+let state,
+  token = '',
+  pin = '',
+  page = 0,
+  busy = false,
+  offset = 0,
+  hide = false,
+  timeout,
+  excel = '',
+  signature = '';
+if (!demo)
+  try {
+    token = localStorage.getItem(storage) || '';
+  } catch (e) {}
+function note(msg) {
+  $('note').textContent = msg;
+  clearTimeout(timeout);
+  timeout = setTimeout(() => ($('note').textContent = ''), 6500);
+}
+function popup(html) {
+  $('pop').innerHTML = html + '<button onclick="closePop()">Cerrar</button>';
+  $('pop').showModal();
+}
+function closePop() {
+  $('pop').close();
+}
+function btn(s, fn, cl = '') {
+  return '<button class="' + cl + '" onclick="' + fn + '">' + s + '</button>';
+}
+function out() {
+  try {
+    localStorage.removeItem(storage);
+  } catch (e) {}
+  token = pin = '';
+  state = null;
+  signature = '';
+  page = 0;
+  render();
+}
+function go(i) {
+  page = i;
+  render();
+}
+function send(a, fields = {}) {
+  if (busy) {
+    if (a !== 'read') note('Actualizando. Intenta en un instante.');
+    return;
+  }
+  busy = true;
+  const r = { a, token, pin, ...fields };
+  if (a === 'take') r.virtual = !!state.me.virtual;
+  function fail(e) {
+    busy = false;
+    if (a === 'photo' && $('upload')) {
+      $('upload').disabled = false;
+      feedback(e.message + ' · Revisa el historial antes de reintentar.');
+    }
+    if (e.message.includes('PIN')) pin = '';
+    if (e.message.includes('Sesión inválida')) out();
+    note(e.message.replace(/^.*Error: /, ''));
+    if (a === 'take') send('read');
+  }
+  function ok(v) {
+    busy = false;
+    if (v.jpeg) {
+      popup('<h2>Mi evidencia</h2><img class="evidence" src="data:image/jpeg;base64,' + v.jpeg + '">');
+      return;
+    }
+    offset = v.now - Date.now();
+    token = v.token;
+    const winner = state && v.draws.length > state.draws.length ? v.draws[0] : null;
+    state = v;
+    if (!demo)
+      try {
+        localStorage.setItem(storage, token);
+      } catch (e) {}
+    if (a !== 'read') closePop();
+    if (a === 'take') window.scrollTo(0, 0);
+    if (winner) {
+      if (!$('pop').open) spin(v.pool, winner);
+      else note('Ganó ' + winner.name + ' · Ticket ' + winner.ticket);
+    }
+    if (v.excel) excel = v.excel;
+    if (v.warning) note(v.warning);
+    const sig = JSON.stringify({ ...v, now: 0 });
+    if (a !== 'read' || sig !== signature) {
+      signature = sig;
+      render();
+    }
+  }
+  if (demo) {
+    try {
+      ok(simulate(r));
+    } catch (e) {
+      fail(e);
+    }
+  } else google.script.run.withSuccessHandler(ok).withFailureHandler(fail).api(r);
+}
+function join(e) {
+  e.preventDefault();
+  const choice = $('participation').value;
+  if (!['local', 'virtual'].includes(choice)) return note('Elige Presencial o Virtual para entrar.');
+  send('join', { name: $('name').value, room, virtual: choice === 'virtual' });
+}
+function clock() {
+  document.querySelectorAll('[data-time]').forEach((n) => {
+    let s = Math.max(0, Math.ceil((Number(n.dataset.time) - Date.now() - offset) / 1000));
+    n.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  });
+}
+function timer(t) {
+  return '<b data-time="' + t + '"></b>';
+}
+function photoDialog() {
+  const m = state.me.task;
+  popup(
+    (state.me.virtual ? '<h2>Captura del reto</h2><p>Pide permiso, recorta nombres y mensajes privados. Para audios o llamadas puedes usar testigos.</p><p>' : '<h2>Foto de la misión</h2><p>') +
+      m.text +
+      '</p><ol><li>Elige una foto o una captura que muestre el resultado.</li><li>Pide permiso a quienes aparezcan. Evita datos personales. Si prefieres, usa testigos.</li><li>Revisa la imagen y pulsa Subir y validar antes de que venza el tiempo.</li></ol><small>' +
+      (demo
+        ? 'Demo local. Se borra al recargar.'
+        : 'La organización guarda la foto en su Drive. No aparece en el ranking.') +
+      '</small><input type="file" accept="image/*" onchange="prepare(this)"><img id="preview" class="evidence" hidden><p id="feedback"></p><button id="upload" disabled class="on">Subir y validar</button>',
+  );
+  $('upload').onclick = () => {
+    if (busy) return feedback('Espera un momento y vuelve a pulsar.');
+    $('upload').disabled = true;
+    feedback('Guardando foto…');
+    send('photo', { key: m.key, image: $('preview').src.split(',')[1] });
+  };
+}
+function feedback(msg) {
+  if ($('feedback')) $('feedback').textContent = msg;
+}
+async function prepare(input) {
+  const file = input.files[0],
+    preview = $('preview'),
+    button = $('upload');
+  button.disabled = true;
+  preview.hidden = true;
+  if (!file) return;
+  feedback('Preparando imagen…');
+  try {
+    const img = new Image(),
+      src = URL.createObjectURL(file);
+    img.src = src;
+    try {
+      await img.decode();
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+    if (input.files[0] !== file) return;
+    const c = document.createElement('canvas'),
+      scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+    c.width = Math.round(img.width * scale);
+    c.height = Math.round(img.height * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    preview.src = c.toDataURL('image/jpeg', 0.78);
+    if (preview.src.length > 1400000 || !preview.src.startsWith('data:image/jpeg')) throw Error();
+    preview.hidden = false;
+    button.disabled = false;
+    feedback('¿Se ve bien? Puedes elegir otra imagen antes de subirla.');
+  } catch (e) {
+    feedback('No se pudo leer. Prueba con una foto JPG o PNG.');
+  }
+}
+function myLog() {
+  const p = state.me,
+    rows = p.done
+      .map((x, i) => ({ ...x, i, status: x.photo ? 'Validada con foto' : 'Validada' }))
+      .concat(p.closed || []);
+  if (p.task)
+    rows.push({
+      text: p.task.text,
+      status:
+        state.phase === 'Final' ? 'Sin completar' : p.task.wait.length ? 'En revisión' : 'En curso',
+      time: Date.now(),
+    });
+  return (
+    '<section><h2>Mi historial</h2><p>' +
+    p.done.length +
+    ' validadas · ' +
+    p.score +
+    ' pts</p>' +
+    rows
+      .sort((a, b) => b.time - a.time)
+      .map(
+        (x) =>
+          '<div class="item"><b>' +
+          x.status +
+          '</b><p>' +
+          x.text +
+          '</p><small>' +
+          (x.pts ? '+' + x.pts + ' pts · ' + { 10: 1, 25: 2, 50: 3, 100: 5 }[x.pts] + ' 🎟 · ' : '') +
+          (x.i != null || x.status === 'Descartada' || x.status === 'Vencida' || x.status === 'Rechazada'
+            ? new Date(x.time).toLocaleString('es-PE')
+            : '') +
+          '</small>' +
+          (x.photo ? btn('Ver mi foto', "send('picture',{index:" + x.i + '})') : '') +
+          '</div>',
+      )
+      .join('') +
+    (rows.length ? '' : 'Aquí aparecerá tu primera misión.') +
+    '</section>'
+  );
+}
+
+function ask() {
+  const p = state.me,
+    m = p.task,
+    options = state.rank
+      .filter((x) => x.id !== p.id)
+      .map((x) => '<option value="' + x.id + '">' + x.name + '</option>')
+      .join('');
+  popup(
+    '<h2>¿Quién lo vio?</h2>Elige ' +
+      ((m.need || (m.l === 3 ? 2 : 1)) === 2 ? 'dos testigos distintos' : 'un testigo') +
+      '. Verán tu misión.' +
+      [1, 2]
+        .slice(0, m.need || (m.l === 3 ? 2 : 1))
+        .map(
+          (i) =>
+            '<select class="w"><option value="0">Testigo ' + i + '</option>' + options + '</select>',
+        )
+        .join('') +
+      btn('Enviar solicitud', "witness('" + m.key + "')", 'on'),
+  );
+}
+function witness(key) {
+  send('ask', { key, ids: [...document.querySelectorAll('.w')].map((x) => Number(x.value)) });
+}
+// Selección de misiones. Cambiar de modo o dificultad no consume un reto.
+let mode = 'choose';
+let level = 0;
+
+function setMode(value) {
+  mode = value;
+  render();
+}
+
+function missionPicker() {
+  const total = state.free.reduce((sum, n) => sum + n, 0);
+  const message = state.me.msg ? `<p><b>${state.me.msg}</b></p>` : '';
+  if (!total)
+    return `<section>${message}<h2>Sin misiones libres</h2>
+    <p>Espera a que se libere un reto nuevo para ti o se una otro jugador.</p></section>`;
+  return `<section class="picker">
+    ${message}
+    <h2>Tu próxima misión</h2>
+    <div class="modes" role="group" aria-label="Modo de misión">
+      <button aria-pressed="${mode === 'choose'}" onclick="setMode('choose')">Escoger</button>
+      <button aria-pressed="${mode === 'random'}" onclick="setMode('random')">Al azar</button>
+    </div>
+    ${mode === 'choose' ? manualOptions() : randomOption(total)}
+    <small>El tiempo empieza cuando aceptas la misión. Puedes descartarla sin perder puntos.</small>
+  </section>`;
+}
+
+function manualOptions() {
+  if (!state.free[level]) level = state.free.findIndex(Boolean);
+  const options = state.levels
+    .map((item, i) =>
+      !state.unlocked[i]
+        ? ''
+        : `
+    <option value="${i}" ${i === level ? 'selected' : ''} ${state.free[i] ? '' : 'disabled'}>
+      ${item.name} · ${state.free[i]} libres
+    </option>`,
+    )
+    .join('');
+  const info = state.levels[level];
+  const list = state.choices[level]
+    .map(
+      (m) => `
+    <button class="mission" onclick="send('take',{mode:'choose',level:${level},missionId:${m.id}})">
+      <span>${m.text}</span><strong aria-hidden="true">→</strong>
+    </button>`,
+    )
+    .join('');
+  return `<label for="difficulty">Dificultad</label>
+    <select id="difficulty" onchange="level=Number(this.value);render()">${options}</select>
+    <div class="row"><b>+${info.points} pts · ${info.minutes} min</b><small>Elige un reto</small></div>
+    <div class="missions">${list}</div>`;
+}
+
+function randomOption(total) {
+  const levels = state.levels.filter((item, i) => state.free[i]).map((item) => item.name);
+  return `<p>Recibirás una de las ${total} misiones disponibles. Todas tienen la misma probabilidad.</p>
+    <small>${levels.join(' · ')}</small>
+    <button class="on" onclick="send('take',{mode:'random'})">Recibir misión al azar</button>`;
+}
+
+function task() {
+  const { me: p, phase, requests } = state,
+    m = p.task;
+  if (phase === 'Sala')
+    return '<section><div class="tag">Sala de espera</div><h2>¡Ya estás dentro!</h2>La organización dará inicio al juego. Mientras tanto, revisa quiénes llegaron en Ranking.</section>';
+  if (phase === 'Final') return ranking();
+  if (hide)
+    return '<section>Tu misión está oculta.' + btn('Mostrar', 'hide=false;render()') + '</section>';
+  let html = requests
+    .map(
+      (x) =>
+        '<section><div class="tag">Testigo · ' +
+        x.name +
+        '</div><h2>' +
+        x.text +
+        '</h2>¿Viste que lo logró?<div class="row">' +
+        btn('Sí, confirmo', "send('vote',{key:'" + x.key + "',ok:true})", 'on') +
+        btn('Rechazar', "send('vote',{key:'" + x.key + "',ok:false})") +
+        '</div></section>',
+    )
+    .join('');
+  if (!m) return html + missionPicker();
+  return (
+    html +
+    (p.virtual ? '<p>Virtual · Usa tu chat o videollamada. Para validar, elige testigos o sube una captura con permiso y sin datos privados.</p>' : '') +
+    '<section class="secret"><div class="row"><span class="tag">Secreto · +' +
+    state.levels[m.l].points +
+    ' pts · ' +
+    state.levels[m.l].name +
+    '</span>' +
+    (m.wait.length ? 'En revisión' : timer(m.until)) +
+    '</div><h2>' +
+    m.text +
+    '</h2>' +
+    (m.wait.length
+      ? 'Falta confirmar a ' +
+        state.rank
+          .filter((x) => m.wait.includes(x.id))
+          .map((x) => x.name)
+          .join(', ')
+      : btn('📷 Validar con foto', 'photoDialog()', 'on') + btn('Usar testigos', 'ask()')) +
+    '</section>' +
+    btn('Ocultar pantalla', 'hide=true;render()') +
+    btn(
+      'Descartar misión',
+      "if(confirm('¿Descartar sin sumar puntos?'))send('drop',{key:'" + m.key + "'})",
+      'danger',
+    )
+  );
+}
+function ranking() {
+  return (
+    '<section><div class="tag">' +
+    (state.phase === 'Final' ? 'Resultados finales' : 'Clasificación') +
+    ' · ' +
+    state.rank.length +
+    ' jugadores</div><h2>Ranking</h2>' +
+    state.rank
+      .map(
+        (x, i) =>
+          '<div class="row item">' +
+          (['🥇', '🥈', '🥉'][i] || i + 1) +
+          '<span>' +
+          x.name +
+          (x.id === state.me.id ? ' (tú)' : '') +
+          '<br><small>' +
+          x.n +
+          ' misiones · ' +
+          state.pool.find((z) => z.id === x.id).n +
+          ' tickets</small></span><b>' +
+          x.score +
+          ' pts</b></div>',
+      )
+      .join('') +
+    '<p><small>Desempate por más misiones y luego por quién alcanzó antes el puntaje.</small></p></section>' +
+    (state.phase === 'Final'
+      ? '<details><summary>Misiones reveladas</summary>' +
+        state.reveal
+          .map((x) => '<p><b>' + x.name + ' · +' + x.pts + '</b><br>' + x.text + '</p>')
+          .join('') +
+        '</details>'
+      : '')
+  );
+}
+function countdown() {
+  const s = Math.ceil(state.left / 1000);
+  return (
+    '<h2>' +
+    (state.left == null
+      ? 'Próximo sorteo · ' + timer(state.next)
+      : 'Pausa · ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')) +
+    '</h2><small>Intervalo · ' +
+    state.interval / 60000 +
+    ' min</small>'
+  );
+}
+function prizes() {
+  const n = state.pool.reduce((a, b) => a + b.n, 0);
+  return (
+    '<section><div class="tag">Premios · ' +
+    n +
+    ' tickets</div>' +
+    (state.phase === 'En juego' ? countdown() : '') +
+    '<p>Fácil +1 · Intermedia +2 · Difícil +3 · Legendaria +5. Cada ticket vale lo mismo y sigue participando aunque ganes.</p>' +
+    state.pool
+      .map(
+        (x) =>
+          '<div class="item">' +
+          x.name +
+          ' · <b>' +
+          x.n +
+          ' tickets</b> · ' +
+          (n ? ((100 * x.n) / n).toFixed(1) : 0) +
+          '%<br><small>' +
+          (x.n ? '#' + x.id + '-1 a #' + x.id + '-' + x.n : 'Sin tickets') +
+          '</small></div>',
+      )
+      .join('') +
+    '<h2>Ganadores</h2>' +
+    (state.draws
+      .map(
+        (x, i) =>
+          '<div class="item">🎁 ' +
+          (state.draws.length - i) +
+          ' · <b>' +
+          x.name +
+          '</b> · ' +
+          new Date(x.time).toLocaleTimeString('es-PE') +
+          (x.ticket
+            ? '<br>Ticket #' + x.ticket + ' · ' + x.count + ' de ' + x.total + ' · ' + x.kind
+            : '') +
+          '</div>',
+      )
+      .join('') || 'Aún no hay ganadores.') +
+    '</section>'
+  );
+}
+function controls() {
+  return (
+    countdown() +
+    btn('Configurar tiempo', 'configure()') +
+    btn(
+      state.left == null ? 'Pausar reloj' : 'Reanudar reloj',
+      state.left == null ? "send('pause')" : "send('resume')",
+    ) +
+    btn('Simular sorteo · sin premio', 'spin(state.pool,null)') +
+    btn(
+      'Sortear ahora · real',
+      "if(confirm('¿Registrar un ganador real y reiniciar el intervalo?'))send('draw',{seq:state.draws.length})",
+      'on',
+    ) +
+    btn('Tickets y ganadores', 'go(2)')
+  );
+}
+function configure() {
+  popup(
+    '<h2>Tiempo entre sorteos</h2><label>Minutos (0,5 a 240)<input id="minutes" type="number" min="0.5" max="240" step="0.5" value="' +
+      state.interval / 60000 +
+      '"></label><p>Al guardar comienza una cuenta nueva. 0,5 equivale a 30 segundos.</p>' +
+      btn('Guardar e iniciar', "send('setTime',{seconds:Number($('minutes').value)*60})", 'on'),
+  );
+}
+function spin(pool, w) {
+  const fake = !w;
+  if (fake && !pool.some((x) => x.n))
+    pool = [
+      { id: 1, name: 'Ejemplo A', n: 1 },
+      { id: 2, name: 'Ejemplo B', n: 3 },
+      { id: 3, name: 'Ejemplo C', n: 5 },
+    ];
+  const tickets = pool.flatMap((x) =>
+    Array.from({ length: x.n }, (_, i) => ({ ticket: x.id + '-' + (i + 1), name: x.name })),
+  );
+  const roll = () => tickets[Math.floor(Math.random() * tickets.length)];
+  if (fake) w = roll();
+  popup(
+    '<div class="tag">' +
+      (fake ? 'Simulación · sin premio' : 'Sorteo oficial') +
+      '</div><div id="drum"></div><small>' +
+      (fake
+        ? 'Prueba sin registro. Si no hay tickets se usan ejemplos.'
+        : 'Resultado guardado en Premios.') +
+      '</small>',
+  );
+  const el = $('drum');
+  let i = 0;
+  function step() {
+    if ($('drum') !== el || !$('pop').open) return;
+    const end = ++i >= 21,
+      x = end ? w : roll();
+    el.innerHTML =
+      '<div>' +
+      (end ? '🏆 Ganador' + (fake ? ' de prueba' : '') : 'Sorteando…') +
+      '</div><strong>#' +
+      x.ticket +
+      '</strong><h2>' +
+      x.name +
+      '</h2>';
+    if (!end) setTimeout(step, 45 + i * 7);
+  }
+  step();
+}
+function admin() {
+  if (!state.admin) return btn('Acceso de organización', 'popupLogin()');
+  return (
+    '<section><div class="tag">Organización</div>' +
+    (state.phase === 'Sala'
+      ? state.rank.length < 2
+        ? 'Esperando otro jugador…'
+        : btn('Iniciar partida', "send('start')", 'on')
+      : state.phase === 'Final'
+        ? excel
+          ? '<a target="_blank" href="' + excel + '">Abrir copia Excel en Drive</a>'
+          : 'Partida finalizada.'
+        : controls() +
+          btn(
+            'Finalizar y guardar',
+            "if(confirm('¿Cerrar definitivamente la partida? Las solicitudes pendientes no sumarán.'))send('end')",
+            'danger',
+          )) +
+    '</section>'
+  );
+}
+function popupLogin() {
+  popup(
+    '<h2>Organización</h2><input type="password" id="pin" placeholder="PIN privado">' +
+      btn('Entrar', "pin=$('pin').value;send('auth')", 'on'),
+  );
+}
+function qr() {
+  const invitation = new URL(url);
+  invitation.searchParams.set('sala', room);
+  popup(
+    '<h2>Únete a Misión 404</h2><canvas id="qr" aria-label="QR de la partida"></canvas><p>Escanea el QR y escribe tu alias.</p><details><summary>Ver enlace</summary><p id="invite"></p></details>',
+  );
+  $('invite').textContent = invitation.href;
+  drawQR(invitation.href);
+}
+function guide() {
+  const n = state.rank.length,
+    p = state.me,
+    m = p.task,
+    wait = state.phase === 'Sala',
+    end = state.phase === 'Final';
+  const mode =
+    n < 2
+      ? 'Registro'
+      : n < 3
+        ? 'Duelo'
+        : n < 5
+          ? 'Grupo pequeño'
+          : n < 8
+            ? 'Retos grupales'
+            : n < 10
+              ? 'Legendarias'
+              : 'Doble validación';
+  const total = state.unlocked.reduce((a, b) => a + b, 0),
+    extra = state.upcoming.reduce((a, b) => a + b, 0) - total;
+  const next =
+    n < 2
+      ? 'Con 2 podrán empezar.'
+      : n < 3
+        ? 'Con 3 se abre Intermedia.'
+        : n < 5
+          ? 'Con 5 se abre Difícil.'
+          : n < 8
+            ? 'Con 8 se abre Legendaria.'
+            : n < 10
+              ? 'Con 10 las nuevas difíciles pedirán dos testigos.'
+              : 'Las nuevas difíciles y legendarias requieren dos testigos.';
+  let action = end
+    ? 'Revisa el podio en Ranking y los sorteos en Premios.'
+    : wait
+      ? n < 2
+        ? 'Comparte el QR desde Sala e invita a otro jugador.'
+        : state.admin
+          ? 'Pulsa Iniciar partida en Sala cuando estén listos.'
+          : 'Espera el inicio. Si organizas, ingresa tu PIN en Sala.'
+      : state.requests.length
+        ? 'Abre Misión y responde las solicitudes de validación.'
+        : !m
+          ? 'Escoge una misión o recibe una al azar.'
+          : m.wait.length
+            ? 'Espera la confirmación de ' +
+              state.rank
+                .filter((x) => m.wait.includes(x.id))
+                .map((x) => x.name)
+                .join(', ') +
+              '.'
+            : 'Sube una foto o solicita ' +
+              ((m.need || (m.l === 3 ? 2 : 1)) === 2 ? 'dos testigos.' : 'un testigo.');
+  if (page === 0 && !wait && !end && (hide || !m)) return '';
+  return (
+    '<section class="guide"><div class="tag">' +
+    n +
+    ' ' +
+    (n === 1 ? 'inscrito' : 'inscritos') +
+    ' · ' +
+    (end ? 'Final' : mode) +
+    '</div><p><b>Qué sigue</b> · ' +
+    action +
+    '</p><small>' +
+    (end
+      ? ''
+      : '<b>' +
+        total +
+        ' de 100 misiones ' + (p.virtual ? 'virtuales' : 'presenciales') + ' desbloqueadas</b><br>' +
+        (extra ? 'Con ' + (n + 1) + ' inscritos se suman ' + extra + ' retos. ' : '') +
+        next) +
+    '</small>' +
+    (state.admin && !wait && !end
+      ? '<p>Misiones por validar: ' +
+        state.pending +
+        '. ' +
+        (state.pending ? 'Espera antes de cerrar.' : 'Puedes continuar o cerrar desde Sala.') +
+        '</p>'
+      : '') +
+    '</section>'
+  );
+}
+function render() {
+  if (!state) {
+    $('app').innerHTML = $('login').innerHTML;
+    $('join-form').addEventListener('submit', join);
+    if (demo)
+      $('demo').innerHTML = '<div class="demo">Demo local · Juega con un invitado simulado</div>';
+    return;
+  }
+  const p = state.me;
+  // Sesiones anteriores a la incorporación de las modalidades.
+  if (p.virtual == null && !p.task && state.phase !== 'Final') {
+    $('app').innerHTML = '<section><h2>¿Cómo participas en la reunión?</h2>' +
+      '<p>Elige una modalidad para el resto de la partida.</p>' +
+      btn('Presencial', "send('participation',{virtual:false})") +
+      btn('Virtual', "send('participation',{virtual:true})") + '</section>';
+    return;
+  }
+  $('app').innerHTML =
+    '<div class="row"><span>' +
+    p.name + (p.virtual == null ? '' : p.virtual ? ' · Virtual' : ' · Presencial') +
+    ' · <b>' +
+    p.score +
+    ' pts</b></span><small>' +
+    state.phase +
+    '</small></div><nav>' +
+    [
+      'Misión' +
+        (state.requests.length && state.phase === 'En juego' ? ' •' + state.requests.length : ''),
+      'Ranking',
+      'Premios',
+      'Sala',
+    ]
+      .map((x, i) => btn(x, 'go(' + i + ')', page === i ? 'on' : ''))
+      .join('') +
+    '</nav>' +
+    btn('Mi historial · ' + p.done.length + ' validadas', 'go(4)', page === 4 ? 'on' : '') +
+    [task, ranking, prizes, () => admin() + (demo ? '' : btn('Compartir QR', 'qr()')), myLog][page]() +
+    guide() +
+    '<small>Consulta cada 15 s · Último cambio ' +
+    new Date(state.now).toLocaleTimeString('es-PE') +
+    '</small>' +
+    btn('Actualizar ahora', "signature='';send('read')");
+  clock();
+}
+setInterval(() => {
+  clock();
+  if (
+    state &&
+    state.phase === 'En juego' &&
+    state.left == null &&
+    Date.now() + offset >= state.next &&
+    !document.hidden &&
+    !busy
+  )
+    send('read');
+}, 1000);
+setInterval(() => {
+  if (token && !document.hidden) send('read');
+}, 15000);
+
+if (token) send('read');
+else render();
+
+</script>

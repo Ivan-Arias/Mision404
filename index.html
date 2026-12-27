@@ -1,0 +1,52 @@
+<!-- Generado con preparar.js -->
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Misión 404 · EPIS</title>
+    <?!= incluir_('estilos') ?>
+  </head>
+  <body data-service="<?= serviceUrl ?>" data-room="<?= room ?>">
+    <main>
+      <header class="tag">EPIS &nbsp; / &nbsp; Reunión de fin de año</header>
+      <h1>MISIÓN <em>404</em></h1>
+      <div id="demo"></div>
+      <div id="app"></div>
+    </main>
+
+    <template id="login">
+      <section class="login">
+        <div class="tag">Misiones secretas</div>
+        <h2>Entra a la partida</h2>
+        <form id="join-form">
+          <label for="name">Tu alias</label>
+          <input
+            id="name"
+            required
+            maxlength="20"
+            placeholder="Ej. Henrry"
+            autocomplete="nickname"
+            enterkeyhint="go"
+          />
+          <label for="participation">¿Cómo participas en la reunión?</label>
+          <select id="participation" required autocomplete="off">
+            <option value="" selected disabled>Elige tu modalidad</option>
+            <option value="local">Presencial · Estoy en la reunión</option>
+            <option value="virtual">Virtual · Juego a distancia</option>
+          </select>
+          <small>Tu elección se mantiene durante toda la partida.</small>
+          <button class="on" type="submit">Entrar al juego →</button>
+        </form>
+        <small>Usa el mismo navegador durante toda la partida.</small>
+      </section>
+    </template>
+    <div id="note" role="status"></div>
+    <dialog id="pop"></dialog>
+
+    
+    
+    <?!= incluir_('qr') ?>
+    <?!= incluir_('app') ?>
+  </body>
+</html>
